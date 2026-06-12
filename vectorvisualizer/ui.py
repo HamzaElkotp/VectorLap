@@ -1,4 +1,4 @@
-"""Main window, vector form, list editor, animation controls — all PySide6 UI."""
+"""Main window, vector form, list editor, equation panel — all PySide6 UI."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from vectorvisualizer.domain import (
     next_color,
     rendered_endpoint,
 )
+from vectorvisualizer.equations import generate_equation_vectors
 from vectorvisualizer.rendering import VectorScene
 
 # ---------------------------------------------------------------------------
@@ -107,6 +108,11 @@ QPushButton#btnPlayAll {
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
         stop:0 #4a6fa5, stop:1 #364f7a);
     border-color: #4a6fa5;
+}
+QPushButton#btnGenerate {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #7b5ea7, stop:1 #5a3d82);
+    border-color: #7b5ea7;
 }
 QTableWidget {
     background: #16161e;
@@ -192,6 +198,7 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self._build_vector_form())
         left_layout.addWidget(self._build_vector_table())
         left_layout.addWidget(self._build_animation_controls())
+        left_layout.addWidget(self._build_equation_panel())
         left_layout.addStretch()
 
         splitter.addWidget(left)
@@ -232,6 +239,7 @@ class MainWindow(QMainWindow):
             self._mode_label.setText("2D")
         self._scene.set_mode(new)
         self._update_z_enabled()
+        self._update_equation_rows()
         self._refresh_scene()
 
     # -- Vector creation form --
@@ -338,6 +346,78 @@ class MainWindow(QMainWindow):
         layout.addWidget(btn_stop)
         return group
 
+    # -- Equation builder --
+
+    def _build_equation_panel(self) -> QWidget:
+        group = QGroupBox("Equation Builder")
+        self._eq_layout = QVBoxLayout(group)
+
+        desc = QLabel("Enter matrix rows and result vector:")
+        desc.setStyleSheet("color:#8888aa; font-size:11px;")
+        self._eq_layout.addWidget(desc)
+
+        self._eq_rows_container = QVBoxLayout()
+        self._eq_row_spins: list[list[QDoubleSpinBox]] = []
+        self._eq_layout.addLayout(self._eq_rows_container)
+
+        # Result row
+        res_row = QHBoxLayout()
+        res_row.addWidget(QLabel("Result"))
+        self._eq_result_spins: list[QDoubleSpinBox] = []
+        self._eq_res_layout = res_row
+        self._eq_layout.addLayout(res_row)
+
+        self._update_equation_rows()
+
+        btn_gen = QPushButton("Generate / Regenerate")
+        btn_gen.setObjectName("btnGenerate")
+        btn_gen.clicked.connect(self._generate_equation)
+        self._eq_layout.addWidget(btn_gen)
+        return group
+
+    def _update_equation_rows(self) -> None:
+        """Rebuild matrix input rows based on current dimension mode."""
+        # Clear existing
+        for spins in self._eq_row_spins:
+            for s in spins:
+                s.deleteLater()
+        self._eq_row_spins.clear()
+
+        # Remove old row layouts (but keep container)
+        while self._eq_rows_container.count():
+            item = self._eq_rows_container.takeAt(0)
+            if item.layout():
+                while item.layout().count():
+                    child = item.layout().takeAt(0)
+                    if child.widget():
+                        child.widget().deleteLater()
+
+        n = 2 if self._scene.mode is DimensionMode.TWO_D else 3
+        for r in range(n):
+            row_layout = QHBoxLayout()
+            row_layout.addWidget(QLabel(f"Row {r+1}"))
+            spins: list[QDoubleSpinBox] = []
+            for _ in range(n):
+                s = self._spin(-99, 99, 0.0)
+                row_layout.addWidget(s)
+                spins.append(s)
+            self._eq_row_spins.append(spins)
+            self._eq_rows_container.addLayout(row_layout)
+
+        # Rebuild result spins
+        for s in self._eq_result_spins:
+            s.deleteLater()
+        self._eq_result_spins.clear()
+        # Remove old result spins from layout (keep label)
+        while self._eq_res_layout.count() > 1:
+            item = self._eq_res_layout.takeAt(1)
+            if item.widget():
+                item.widget().deleteLater()
+        for _ in range(n):
+            s = self._spin(-99, 99, 0.0)
+            self._eq_res_layout.addWidget(s)
+            self._eq_result_spins.append(s)
+
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
@@ -434,6 +514,16 @@ class MainWindow(QMainWindow):
 
     def _stop_all(self) -> None:
         self._anim.stop_all()
+        self._refresh_scene()
+
+    def _generate_equation(self) -> None:
+        matrix_rows: list[list[float]] = []
+        for row_spins in self._eq_row_spins:
+            matrix_rows.append([s.value() for s in row_spins])
+        result_vals = [s.value() for s in self._eq_result_spins]
+        new_vecs = generate_equation_vectors(matrix_rows, result_vals, self._scene.mode)
+        self._vectors.extend(new_vecs)
+        self._rebuild_table()
         self._refresh_scene()
 
     # ------------------------------------------------------------------
