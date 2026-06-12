@@ -1,10 +1,13 @@
-"""Main window, vector form, list editor — all PySide6 UI."""
+"""Main window, vector form, list editor, animation controls — all PySide6 UI."""
 
 from __future__ import annotations
+
+from typing import Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDoubleSpinBox,
     QGroupBox,
     QHBoxLayout,
@@ -20,7 +23,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from vectorvisualizer.animation import AnimationController
 from vectorvisualizer.domain import (
+    AnimationSettings,
     DimensionMode,
     VectorData,
     next_color,
@@ -98,6 +103,11 @@ QPushButton#btnDelete:hover {
     background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
         stop:0 #913f3f, stop:1 #6a2d2d);
 }
+QPushButton#btnPlayAll {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #4a6fa5, stop:1 #364f7a);
+    border-color: #4a6fa5;
+}
 QTableWidget {
     background: #16161e;
     border: 1px solid #2a2a3a;
@@ -115,6 +125,21 @@ QHeaderView::section {
     padding: 6px;
     color: #8888aa;
     font-weight: 600;
+}
+QCheckBox {
+    spacing: 6px;
+    color: #b0b0cc;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid #3a3a5c;
+    background: #1e1e2a;
+}
+QCheckBox::indicator:checked {
+    background: #4a6fa5;
+    border-color: #5b7fc7;
 }
 QLabel#sectionTitle {
     font-size: 11px;
@@ -137,6 +162,7 @@ class MainWindow(QMainWindow):
 
         self._vectors: list[VectorData] = []
         self._scene = VectorScene()
+        self._anim = AnimationController(self._vectors, on_update=self._refresh_scene)
 
         self._build_ui()
         self._refresh_scene()
@@ -165,6 +191,7 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(self._build_mode_toggle())
         left_layout.addWidget(self._build_vector_form())
         left_layout.addWidget(self._build_vector_table())
+        left_layout.addWidget(self._build_animation_controls())
         left_layout.addStretch()
 
         splitter.addWidget(left)
@@ -243,6 +270,31 @@ class MainWindow(QMainWindow):
         row_coeff.addWidget(QLabel("cz")); row_coeff.addWidget(self._inp_cz)
         layout.addLayout(row_coeff)
 
+        # Animation row
+        row_anim = QHBoxLayout()
+        self._chk_anim = QCheckBox("Animate")
+        row_anim.addWidget(self._chk_anim)
+        row_anim.addWidget(QLabel("End cx"))
+        self._inp_ecx = self._spin(-99, 99, 1.0)
+        row_anim.addWidget(self._inp_ecx)
+        row_anim.addWidget(QLabel("cy"))
+        self._inp_ecy = self._spin(-99, 99, 1.0)
+        row_anim.addWidget(self._inp_ecy)
+        row_anim.addWidget(QLabel("cz"))
+        self._inp_ecz = self._spin(-99, 99, 1.0)
+        row_anim.addWidget(self._inp_ecz)
+        layout.addLayout(row_anim)
+
+        # Duration + loop
+        row_dur = QHBoxLayout()
+        row_dur.addWidget(QLabel("Duration ms"))
+        self._inp_dur = self._spin(100, 30000, 1000)
+        self._inp_dur.setDecimals(0)
+        row_dur.addWidget(self._inp_dur)
+        self._chk_loop = QCheckBox("Loop")
+        row_dur.addWidget(self._chk_loop)
+        layout.addLayout(row_dur)
+
         btn_add = QPushButton("Add Vector")
         btn_add.setObjectName("btnAdd")
         btn_add.clicked.connect(self._add_vector)
@@ -271,6 +323,21 @@ class MainWindow(QMainWindow):
 
         return group
 
+    # -- Animation controls --
+
+    def _build_animation_controls(self) -> QWidget:
+        group = QGroupBox("Animation")
+        layout = QHBoxLayout(group)
+        btn_play_all = QPushButton("▶  Play All")
+        btn_play_all.setObjectName("btnPlayAll")
+        btn_play_all.clicked.connect(self._play_all)
+        layout.addWidget(btn_play_all)
+
+        btn_stop = QPushButton("■  Stop All")
+        btn_stop.clicked.connect(self._stop_all)
+        layout.addWidget(btn_stop)
+        return group
+
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
@@ -280,11 +347,21 @@ class MainWindow(QMainWindow):
         vals = (self._inp_vx.value(), self._inp_vy.value(), self._inp_vz.value())
         coeffs = (self._inp_cx.value(), self._inp_cy.value(), self._inp_cz.value())
 
+        anim: Optional[AnimationSettings] = None
+        if self._chk_anim.isChecked():
+            anim = AnimationSettings(
+                start=coeffs,
+                end=(self._inp_ecx.value(), self._inp_ecy.value(), self._inp_ecz.value()),
+                duration_ms=int(self._inp_dur.value()),
+                loop=self._chk_loop.isChecked(),
+            )
+
         vec = VectorData(
             values=vals,
             coefficients=coeffs,
             label=label,
             color=next_color(),
+            animation=anim,
         )
         self._vectors.append(vec)
         self._rebuild_table()
@@ -352,6 +429,13 @@ class MainWindow(QMainWindow):
             self._rebuild_table()
             self._refresh_scene()
 
+    def _play_all(self) -> None:
+        self._anim.play_all()
+
+    def _stop_all(self) -> None:
+        self._anim.stop_all()
+        self._refresh_scene()
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -360,6 +444,7 @@ class MainWindow(QMainWindow):
         enabled = self._scene.mode is DimensionMode.THREE_D
         self._inp_vz.setEnabled(enabled)
         self._inp_cz.setEnabled(enabled)
+        self._inp_ecz.setEnabled(enabled)
         if not enabled:
             self._inp_vz.setValue(0.0)
 
