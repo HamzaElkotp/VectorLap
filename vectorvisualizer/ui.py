@@ -1,0 +1,376 @@
+"""Main window, vector form, list editor — all PySide6 UI."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QDoubleSpinBox,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from vectorvisualizer.domain import (
+    DimensionMode,
+    VectorData,
+    next_color,
+    rendered_endpoint,
+)
+from vectorvisualizer.rendering import VectorScene
+
+# ---------------------------------------------------------------------------
+# Stylesheet
+# ---------------------------------------------------------------------------
+
+DARK_STYLE = """
+QMainWindow, QWidget {
+    background-color: #121218;
+    color: #d4d4dc;
+    font-family: 'Segoe UI', 'Inter', sans-serif;
+    font-size: 13px;
+}
+QGroupBox {
+    border: 1px solid #2a2a3a;
+    border-radius: 8px;
+    margin-top: 14px;
+    padding: 14px 10px 10px 10px;
+    font-weight: 600;
+    color: #a0a0c0;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 14px;
+    padding: 0 6px;
+}
+QLineEdit, QDoubleSpinBox {
+    background: #1e1e2a;
+    border: 1px solid #2a2a3a;
+    border-radius: 5px;
+    padding: 5px 8px;
+    color: #e0e0f0;
+    selection-background-color: #4a6fa5;
+}
+QLineEdit:focus, QDoubleSpinBox:focus {
+    border-color: #5b7fc7;
+}
+QPushButton {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #3a3a5c, stop:1 #2e2e48);
+    border: 1px solid #3a3a5c;
+    border-radius: 6px;
+    padding: 6px 16px;
+    color: #d0d0e8;
+    font-weight: 600;
+}
+QPushButton:hover {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #4e4e72, stop:1 #3e3e60);
+    border-color: #5b7fc7;
+}
+QPushButton:pressed {
+    background: #2a2a44;
+}
+QPushButton#btnAdd {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #2d6a4f, stop:1 #1b4332);
+    border-color: #2d6a4f;
+}
+QPushButton#btnAdd:hover {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #40916c, stop:1 #2d6a4f);
+}
+QPushButton#btnDelete {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #6a2d2d, stop:1 #4a1b1b);
+    border-color: #6a2d2d;
+}
+QPushButton#btnDelete:hover {
+    background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+        stop:0 #913f3f, stop:1 #6a2d2d);
+}
+QTableWidget {
+    background: #16161e;
+    border: 1px solid #2a2a3a;
+    border-radius: 6px;
+    gridline-color: #22222e;
+    selection-background-color: #2a3a5a;
+}
+QTableWidget::item {
+    padding: 4px;
+}
+QHeaderView::section {
+    background: #1c1c28;
+    border: none;
+    border-bottom: 1px solid #2a2a3a;
+    padding: 6px;
+    color: #8888aa;
+    font-weight: 600;
+}
+QLabel#sectionTitle {
+    font-size: 11px;
+    font-weight: 700;
+    color: #6a6a8a;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+"""
+
+
+class MainWindow(QMainWindow):
+    """Top-level application window."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("Vector Space Visualizer")
+        self.setMinimumSize(1100, 700)
+        self.setStyleSheet(DARK_STYLE)
+
+        self._vectors: list[VectorData] = []
+        self._scene = VectorScene()
+
+        self._build_ui()
+        self._refresh_scene()
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QHBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        root.addWidget(splitter)
+
+        # Left panel — controls
+        left = QWidget()
+        left.setMaximumWidth(420)
+        left.setMinimumWidth(320)
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(12, 12, 6, 12)
+        left_layout.setSpacing(8)
+
+        left_layout.addWidget(self._build_mode_toggle())
+        left_layout.addWidget(self._build_vector_form())
+        left_layout.addWidget(self._build_vector_table())
+        left_layout.addStretch()
+
+        splitter.addWidget(left)
+
+        # Right panel — 3D viewport
+        vp = QWidget()
+        vp_layout = QVBoxLayout(vp)
+        vp_layout.setContentsMargins(0, 0, 0, 0)
+        vp_layout.addWidget(self._scene.widget)
+        splitter.addWidget(vp)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+
+    # -- Mode toggle --
+
+    def _build_mode_toggle(self) -> QWidget:
+        group = QGroupBox("Dimension Mode")
+        layout = QHBoxLayout(group)
+
+        self._mode_label = QLabel("2D")
+        self._mode_label.setStyleSheet("font-size:18px; font-weight:700; color:#7baaf7;")
+        layout.addWidget(self._mode_label)
+
+        self._btn_toggle = QPushButton("Switch to 3D")
+        self._btn_toggle.clicked.connect(self._toggle_mode)
+        layout.addWidget(self._btn_toggle)
+        return group
+
+    def _toggle_mode(self) -> None:
+        if self._scene.mode is DimensionMode.TWO_D:
+            new = DimensionMode.THREE_D
+            self._btn_toggle.setText("Switch to 2D")
+            self._mode_label.setText("3D")
+        else:
+            new = DimensionMode.TWO_D
+            self._btn_toggle.setText("Switch to 3D")
+            self._mode_label.setText("2D")
+        self._scene.set_mode(new)
+        self._update_z_enabled()
+        self._refresh_scene()
+
+    # -- Vector creation form --
+
+    def _build_vector_form(self) -> QWidget:
+        group = QGroupBox("Add Vector")
+        layout = QVBoxLayout(group)
+
+        # Label
+        row_label = QHBoxLayout()
+        row_label.addWidget(QLabel("Label"))
+        self._inp_label = QLineEdit()
+        self._inp_label.setPlaceholderText("e.g. v1")
+        row_label.addWidget(self._inp_label)
+        layout.addLayout(row_label)
+
+        # Values
+        row_vals = QHBoxLayout()
+        row_vals.addWidget(QLabel("Values"))
+        self._inp_vx = self._spin(-99, 99, 1.0)
+        self._inp_vy = self._spin(-99, 99, 1.0)
+        self._inp_vz = self._spin(-99, 99, 0.0)
+        row_vals.addWidget(QLabel("x")); row_vals.addWidget(self._inp_vx)
+        row_vals.addWidget(QLabel("y")); row_vals.addWidget(self._inp_vy)
+        row_vals.addWidget(QLabel("z")); row_vals.addWidget(self._inp_vz)
+        layout.addLayout(row_vals)
+
+        # Coefficients
+        row_coeff = QHBoxLayout()
+        row_coeff.addWidget(QLabel("Coeff"))
+        self._inp_cx = self._spin(-99, 99, 1.0)
+        self._inp_cy = self._spin(-99, 99, 1.0)
+        self._inp_cz = self._spin(-99, 99, 1.0)
+        row_coeff.addWidget(QLabel("cx")); row_coeff.addWidget(self._inp_cx)
+        row_coeff.addWidget(QLabel("cy")); row_coeff.addWidget(self._inp_cy)
+        row_coeff.addWidget(QLabel("cz")); row_coeff.addWidget(self._inp_cz)
+        layout.addLayout(row_coeff)
+
+        btn_add = QPushButton("Add Vector")
+        btn_add.setObjectName("btnAdd")
+        btn_add.clicked.connect(self._add_vector)
+        layout.addWidget(btn_add)
+
+        self._update_z_enabled()
+        return group
+
+    # -- Vector table --
+
+    def _build_vector_table(self) -> QWidget:
+        group = QGroupBox("Vectors")
+        layout = QVBoxLayout(group)
+
+        self._table = QTableWidget(0, 8)
+        self._table.setHorizontalHeaderLabels(
+            ["Label", "vx", "vy", "vz", "cx", "cy", "cz", ""]
+        )
+        header = self._table.horizontalHeader()
+        for i in range(7):
+            header.setSectionResizeMode(i, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.verticalHeader().setVisible(False)
+        self._table.cellChanged.connect(self._on_cell_changed)
+        layout.addWidget(self._table)
+
+        return group
+
+    # ------------------------------------------------------------------
+    # Actions
+    # ------------------------------------------------------------------
+
+    def _add_vector(self) -> None:
+        label = self._inp_label.text().strip() or f"v{len(self._vectors) + 1}"
+        vals = (self._inp_vx.value(), self._inp_vy.value(), self._inp_vz.value())
+        coeffs = (self._inp_cx.value(), self._inp_cy.value(), self._inp_cz.value())
+
+        vec = VectorData(
+            values=vals,
+            coefficients=coeffs,
+            label=label,
+            color=next_color(),
+        )
+        self._vectors.append(vec)
+        self._rebuild_table()
+        self._refresh_scene()
+
+    def _rebuild_table(self) -> None:
+        self._table.blockSignals(True)
+        self._table.setRowCount(len(self._vectors))
+        for i, vec in enumerate(self._vectors):
+            ep = rendered_endpoint(vec, self._scene.mode)
+            r, g, b = vec.color
+            color = QColor(int(r * 255), int(g * 255), int(b * 255))
+
+            label_item = QTableWidgetItem(vec.label)
+            label_item.setForeground(color)
+            font = QFont()
+            font.setBold(True)
+            label_item.setFont(font)
+            self._table.setItem(i, 0, label_item)
+
+            for j, val in enumerate(vec.values):
+                it = QTableWidgetItem(f"{val:.2f}")
+                it.setForeground(color)
+                self._table.setItem(i, 1 + j, it)
+
+            for j, val in enumerate(vec.coefficients):
+                it = QTableWidgetItem(f"{val:.2f}")
+                it.setForeground(color)
+                self._table.setItem(i, 4 + j, it)
+
+            btn_del = QPushButton("✕")
+            btn_del.setObjectName("btnDelete")
+            btn_del.setFixedSize(28, 28)
+            btn_del.clicked.connect(lambda _, idx=i: self._delete_vector(idx))
+            self._table.setCellWidget(i, 7, btn_del)
+
+        self._table.blockSignals(False)
+
+    def _on_cell_changed(self, row: int, col: int) -> None:
+        if row >= len(self._vectors):
+            return
+        vec = self._vectors[row]
+        item = self._table.item(row, col)
+        if item is None:
+            return
+        text = item.text()
+        try:
+            if col == 0:
+                vec.label = text
+            elif 1 <= col <= 3:
+                vals = list(vec.values)
+                vals[col - 1] = float(text)
+                vec.values = tuple(vals)  # type: ignore[assignment]
+            elif 4 <= col <= 6:
+                coeffs = list(vec.coefficients)
+                coeffs[col - 4] = float(text)
+                vec.coefficients = tuple(coeffs)  # type: ignore[assignment]
+        except ValueError:
+            pass
+        self._refresh_scene()
+
+    def _delete_vector(self, idx: int) -> None:
+        if 0 <= idx < len(self._vectors):
+            self._vectors.pop(idx)
+            self._rebuild_table()
+            self._refresh_scene()
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _update_z_enabled(self) -> None:
+        enabled = self._scene.mode is DimensionMode.THREE_D
+        self._inp_vz.setEnabled(enabled)
+        self._inp_cz.setEnabled(enabled)
+        if not enabled:
+            self._inp_vz.setValue(0.0)
+
+    def _refresh_scene(self) -> None:
+        self._scene.draw_vectors(self._vectors)
+
+    @staticmethod
+    def _spin(lo: float, hi: float, default: float) -> QDoubleSpinBox:
+        s = QDoubleSpinBox()
+        s.setRange(lo, hi)
+        s.setValue(default)
+        s.setDecimals(2)
+        s.setSingleStep(0.5)
+        return s
